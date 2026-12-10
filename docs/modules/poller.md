@@ -1,47 +1,26 @@
-# Poller Module
+# Poller
 
-> **Living document.** Read this before modifying the module. Update it in the same change whenever the module's behavior, endpoints, files, or dependencies change.
-
-**Source:** `src/poller/` · **Last verified:** 2026-09-04
+**Source:** `src/poller/`
 
 ## Purpose
 
-A long-running process that asks the DeFindex API for each tracked vault's APY once an hour and appends the reading to a local `apy_history` Postgres table. It builds the historical series used for offline analysis; nothing in the fee-control path reads from it.
+A long-running process that fetches each vault in `APY_POLL_VAULTS` from the DeFindex API's `/vault/:id/apy` endpoint every hour and appends it to a local `apy_history` table. It builds a series for offline analysis; nothing in the fee-control path reads it.
 
-## Structure
+## Gotchas & invariants
 
-| File | Purpose |
-|---|---|
-| `apy-history.ts` | The whole module: banner, HTTP fetch, per-vault record, tick loop. |
+- **Its env vars are not in `.env.example` and are not validated.** `DEFINDEX_API_URL` and `DEFINDEX_API_KEY` are read with `as string`, so a missing value sends a request to `undefined/vault/...` instead of failing at startup. `DATABASE_URL` is likewise unchecked (see [shared.md](shared.md)).
+- **Units differ from the stabilizer.** The API value is stored verbatim and logged with a `%` suffix, while `calculateLiveGrossApy` returns a decimal. Convert before comparing the two series.
+- **The poller needs DDL rights.** `ensureApyHistoryTable` runs `CREATE TABLE IF NOT EXISTS` plus an index on every boot.
+- **Its pool has no `error` listener and no SSL config,** unlike the stabilizer's. An idle-client error surfaces as an uncaught exception.
+- **Polling scope is `APY_POLL_VAULTS`, not `VAULTS`.** The two lists are separate on purpose (see [shared.md](shared.md)).
+- **The interval is a compile-time constant** (`APY_POLL_INTERVAL_MS`), not env-driven.
+- **One vault's failure doesn't stop the tick.** `recordOneVault` catches and logs; a non-2xx or a body without a numeric `apy` is a failure.
 
-Storage and vault lists live outside the folder: `src/helpers/db.ts` and `src/constants/index.ts` (see [shared.md](shared.md)).
+## Contracts with other modules
 
-## Public surface
-
-A process, not a library. No exports. Entry point `main()` at `apy-history.ts:65`, launched by `pnpm apy-poller` (`package.json:11`).
-
-## Key methods
-
-- **`fetchVaultApy(vaultAddress)`** (`apy-history.ts:28`) — `GET {DEFINDEX_API_URL}/vault/{address}/apy?network={APY_POLL_NETWORK}` with a `Bearer` token from `DEFINDEX_API_KEY`. Rejects non-2xx and any body whose `apy` is not a number (`apy-history.ts:41`).
-- **`recordOneVault(vaultAddress)`** (`apy-history.ts:47`) — resolves a human label from `VAULT_NAMES` (falling back to the raw address), fetches, inserts, and swallows failures into a log line so one bad vault does not stop the tick.
-- **`main()`** (`apy-history.ts:65`) — calls `ensureApyHistoryTable()` once at boot, then loops `runTick` / `sleep` forever with a per-tick try/catch.
-
-## Dependencies
-
-- **DeFindex API** — the `/vault/:id/apy` endpoint. Base URL and key come from `DEFINDEX_API_URL` and `DEFINDEX_API_KEY` (`apy-history.ts:29`).
-- **A Postgres database of its own**, reached through `DATABASE_URL` (`src/helpers/db.ts:7`). This is *not* the indexer DB the stabilizer uses.
-- Internal: `src/helpers/db.ts` for `ensureApyHistoryTable` and `insertApySample`; `src/helpers/log.ts` for `log` and `sleep`; `src/constants/index.ts` for `APY_POLL_VAULTS`, `VAULT_NAMES`, `APY_POLL_INTERVAL_MS`, `APY_POLL_NETWORK`.
-- npm: `pg`, `dotenv`. HTTP uses the Node global `fetch`, no client library.
-
-## Gotchas and invariants
-
-- **None of this module's env vars are in `.env.example`.** `DEFINDEX_API_URL` and `DEFINDEX_API_KEY` (`apy-history.ts:29`) and `DATABASE_URL` (`src/helpers/db.ts:7`) are absent from the template, which only covers the stabilizer. Both API vars are cast with `as string` and never validated, so a missing value produces a request to `undefined/vault/...` rather than a clear preflight failure. Contrast with the stabilizer's `preflight()`.
-- **`APY_POLL_VAULTS` is deliberately separate from `VAULTS`.** Polling scope is decoupled from the deposit/withdraw cron's scope (`src/constants/index.ts:10`). It currently holds a single vault (`src/constants/index.ts:14`).
-- **The API returns a percentage, the stabilizer works in decimals.** The value is stored verbatim and logged with a `%` suffix (`apy-history.ts:52`), while `calculateLiveGrossApy` returns a decimal. Do not mix the two series without converting.
-- **The table is created on every boot.** `ensureApyHistoryTable` runs `CREATE TABLE IF NOT EXISTS` plus an index at startup (`src/helpers/db.ts:12`), so the poller needs DDL rights on its database.
-- **This pool has no `error` listener and no SSL config** (`src/helpers/db.ts:5`), unlike the stabilizer's pool. An idle-client error will surface as an uncaught exception.
-- **Interval is a compile-time constant**, not env-driven: 1 hour at `src/constants/index.ts:50`.
+- **DeFindex API:** `GET {DEFINDEX_API_URL}/vault/:id/apy?network=…` with a bearer key. A response shape change breaks the `typeof body.apy === "number"` check.
+- **Its own Postgres** via `DATABASE_URL`, not the indexer DB the stabilizer reads.
 
 ## Testing
 
-No automated tests. There is no test script for this module in `package.json` and no `__tests__` folder under `src/poller/`. Verification is manual: run `pnpm apy-poller` and check the per-vault log lines and the rows landing in `apy_history`.
+No automated tests. Run `pnpm apy-poller` and check the per-vault log lines and the rows in `apy_history`.
