@@ -70,16 +70,14 @@ Other scripts: `pnpm deposit`, `pnpm withdraw`, `pnpm cron`, `pnpm apy-poller`, 
 - **<- an indexer consumes this repo's contract events** — `README.md:8`. Which indexer is not named in the source: _TBD, unverified_.
 - No `@defindex/*` or `@soroswap/*` npm package is depended on (`package.json:16`). Soroswap appears only as an out-of-scope note in `docs/internal-audit.md:62`.
 
-## Module Documentation Convention (MANDATORY)
+## Module docs
 
-Every module has a living doc at `docs/modules/<module>.md` (flat file, one per module). `docs/modules/README.md` is the index that routes a module's source path to its doc. These are the fast on-ramp for anyone, human or agent, touching a module.
+`docs/modules/README.md` routes each source path to one doc. Before changing a module, read only its doc, never the whole folder.
 
-**Progressive disclosure — do NOT load all docs at once.** When you are about to touch a module, open `docs/modules/README.md`, find the ONE doc matching the code you are changing, and read only that. Never pull the whole `docs/modules/` folder into context.
+A module doc holds only what the code can't tell you: quirks, invariants, footguns, and contracts with other modules. No file maps, endpoint lists, changelogs or dates; git has the history.
 
-**The workflow rule:**
-1. **Before modifying a module, read its `docs/modules/<module>.md` first.** It holds the file map, key methods with `file:line`, dependencies, and gotchas.
-2. **After modifying a module, update its doc in the same change.** New or removed entrypoints, changed behavior, new gotchas, dependency changes — all go into the doc before the work is done. Bump the "Last verified" date.
-3. Doc claims must be verified against source and cite `file:line`. Never document something you have not confirmed exists.
-4. **Adding a new module?** Create its `docs/modules/<module>.md` and add a row to `docs/modules/README.md` in the same change.
-
-Docs follow a shared template: Purpose, Structure, Endpoints/Public surface, Key methods (`file:line`), Dependencies, Gotchas and invariants, Testing.
+- Update the doc only when your change adds, changes or invalidates one of those. Rewrite the affected lines and delete what is no longer true; don't append.
+- Budget: 150 lines and 8 KB per doc. Over budget means prune before adding.
+- Never write business or private information: partner or customer names tied to commercial terms, prices, negotiated fees, deal status, people and roles, internal discussions, or who decided what and when. State the technical rule without the story ("the fee is set per partner, `fee_bps`").
+- Verify every claim against the source; anchor by symbol name, not line number.
+- A new module gets its doc and a README row in the same change.
