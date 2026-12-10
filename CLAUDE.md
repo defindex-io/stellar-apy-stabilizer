@@ -56,7 +56,7 @@ Other scripts: `pnpm deposit`, `pnpm withdraw`, `pnpm cron`, `pnpm apy-poller`, 
 - **The bot's default FeeProxy address is stale.** `src/stabilizer/constants.ts:9` and `monitor.sql:32` use `CDEFLWJ…`, which is `old.mainnet.contracts.bck.json:2`. `mainnet.contracts.json:2` holds `CBXBQ7SI…`. Set `FEE_PROXY_ADDRESS_MAINNET` or reconcile before running live.
 - **`VAULT_OPS_DRY_RUN` defaults to on** and only the literal string `"false"` turns it off (`src/stabilizer/constants.ts:40`). A dry run still logs `adjusted`, with `tx=DRY_RUN`.
 - **`.env.example` covers only the stabilizer.** `DEFINDEX_API_URL`, `DEFINDEX_API_KEY`, `DATABASE_URL` and `STELLAR_SECRET_KEY` are used in `src/` but undocumented there. Never commit real values.
-- **`README.md` has drifted from the contracts.** Signatures for `register_vault` and `register_campaign` changed, and `reallocate`, `rescue_orphan` and `FeesReleased` are missing from its lists. Read the source, or the module docs below.
+- **`README.md` has drifted from the contracts.** Signatures for `register_vault` and `register_campaign` changed, and `reallocate`, `rescue_orphan` and `FeesReleased` are missing from its lists. Read the source; module docs don't list signatures.
 - **Testnet is not wired up.** `FEE_PROXY_ADDRESS.testnet` is a placeholder (`src/stabilizer/constants.ts:10`) and there is no `testnet.contracts.json`.
 - **Do not relax the fail-closed paths.** `AccountingCorrupted` on the `Tracked` decrements (`contracts/boost-treasury/src/lib.rs:270`) and `available()`'s clamp to 0 (`contracts/boost-treasury/src/storage.rs:41`) are deliberate.
 
