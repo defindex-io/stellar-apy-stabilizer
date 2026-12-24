@@ -1,83 +1,66 @@
 # stellar-apy-stabilizer
 
-## Entry summary
+Two Soroban contracts, live on mainnet. `FeeProxy` holds the Manager role of DeFindex vaults, so an operator key can
+move the performance fee inside each vault's limits. `BoostTreasury` holds the budgets that top up vault yield, and
+those are real tokens. The TypeScript side is a fee bot, an APY poller and a deposit/withdraw cron.
 
-Soroban contracts plus an off-chain bot that let a DeFindex vault partner opt into a managed fee policy with an optional yield-boost campaign.
-**Exposes two mainnet contracts.** `FeeProxy` (`mainnet.contracts.json:2`) holds a vault's Manager role and gates it: `register_vault`, `lock_fees`, `distribute_fees`, `release_fees`, `set_target_apy`, `set_fee_bounds`, vault passthroughs, two-step admin. Errors 3000–3099 (`contracts/fee-proxy/src/error.rs:6`).
-`BoostTreasury` (`mainnet.contracts.json:3`) escrows per-vault boost budgets: `register_campaign`, `deposit`, `boost`, `transfer`, `reallocate`, `rescue_orphan`. Errors 4000–4099 (`contracts/boost-treasury/src/error.rs:6`).
-Both emit typed events other services can index (`contracts/*/src/events.rs`).
-**Consumes** DeFindex vault contracts (Manager interface, `contracts/fee-proxy/src/lib.rs:44`), the DeFindex indexer Postgres `parsed.*` schema read-only (`src/stabilizer/indexer-db.ts:81`), the DeFindex Stellar router for batched simulation (`src/stabilizer/constants.ts:16`), and the DeFindex API `/vault/:id/apy` (`src/poller/apy-history.ts:31`).
-No HTTP server. Everything here is a contract, a long-running process, or a CLI script.
+This repo is public.
 
-## Stack
+**Live fees and boosts are run by `defindex-api` (`src/vault-ops/`), not by the bot here.** The bot in
+`src/stabilizer/` is an older copy of that logic. Fix fee behavior in the API. Never run both live: they would
+sign with the same fee manager key and fight over the same vaults.
 
-- Rust + `soroban-sdk` 25.3.1, Cargo workspace over `contracts/*` (`Cargo.toml:2`). Release profile tuned for WASM size (`Cargo.toml:8`).
-- TypeScript on Node, run through `tsx` (`package.json:24`), package manager pnpm (`pnpm-workspace.yaml:1`, `docs/STABILIZER.md:48`). Deps: `@stellar/stellar-sdk`, `pg`, `dotenv` (`package.json:16`).
-- Bash + Stellar CLI for deploys and admin operations.
+## Commands
 
-## Layout
+There is no CI: run the tests before pushing.
 
-| Path | What |
-|---|---|
-| `contracts/fee-proxy/`, `contracts/boost-treasury/` | The two Soroban contracts. |
-| `src/stabilizer/` | The fee-control bot (PM2 process). |
-| `src/poller/`, `src/vault/`, `src/backtest/` | APY history poller, deposit/withdraw cron, offline threshold backtest. |
-| `src/helpers/`, `src/constants/` | Shared logging, DB, Stellar tx plumbing, vault address lists. |
-| `src/bash/`, `src/*/bash/` | Stellar CLI operator scripts. |
-| `external-contracts/` | `defindex_vault.optimized.wasm`, imported by the integration tests. |
-| `docs/` | `STABILIZER.md` runbook, design proposal, audits, and `docs/modules/`. |
+- `cargo test`: both contracts, no prior build needed. One file (`contracts/fee-proxy/src/test.rs`):
+  `cargo test -p fee-proxy`. One test: `cargo test -p fee-proxy test_integration_lock_fees`
+- `stellar contract build`: builds both contracts to WASM.
+- `pnpm install`, then `pnpm test:stabilizer`: the bot's math, offline. Nothing else in TypeScript has tests.
+- `cargo fmt --check` fails on `main`. Don't reformat files you are not changing.
 
-## Build, test, deploy
+## Commands that send mainnet transactions
 
-```bash
-rustup target add wasm32v1-none && cargo install --locked stellar-cli   # README.md:40
-stellar contract build                                                  # both contracts, README.md:49
-cargo test                                                              # 44 fee-proxy + 51 boost-treasury tests
-cargo test -p fee-proxy integration_tests                               # real vault WASM, README.md:74
+Never run these to try something out. The network is hardcoded to mainnet in all the TypeScript ones.
 
-pnpm install                                                            # docs/STABILIZER.md:62
-pnpm test:stabilizer                                                    # 16 node:test cases, package.json:14
-pnpm stabilizer                                                         # foreground bot, package.json:13
-pm2 start npm --name apy-stabilizer -- run stabilizer                   # docs/STABILIZER.md:123
-```
+- `pnpm deposit`, `pnpm withdraw`, `pnpm cron`: move real funds at once, with no dry run and no prompt.
+- `pnpm stabilizer`: signs `lock_fees` only when `VAULT_OPS_DRY_RUN` is exactly `false`. Any other value, or none,
+  is a dry run, which still logs `adjusted`, with `tx=DRY_RUN`.
+- `src/fee-proxy/bash/*.sh` and `src/boost-treasury/bash/*.sh`: send after a y/N prompt. All default to mainnet
+  except `fee-proxy/bash/deploy.sh`, which defaults to testnet.
+- Safe: `src/bash/invoke-xdr.sh` and `boost-treasury/bash/deposit-xdr.sh` only print an unsigned transaction.
 
-Contract deploys go through `src/fee-proxy/bash/deploy.sh` and `src/boost-treasury/bash/deploy.sh`. Both constructors call `admin.require_auth()`, so the admin must sign the deploy (`contracts/fee-proxy/src/lib.rs:72`). Neither script writes the deployed address to `mainnet.contracts.json`; do it by hand (`src/fee-proxy/bash/deploy.sh:248`).
+## Two FeeProxy addresses
 
-Other scripts: `pnpm deposit`, `pnpm withdraw`, `pnpm cron`, `pnpm apy-poller`, `pnpm backtest:regime` (`package.json:8`).
+`mainnet.contracts.json` has the current one, and the bash scripts read it. `src/stabilizer/constants.ts` (the bot's
+default), `monitor.sql` and `.env.example` still have the previous one, from `old.mainnet.contracts.bck.json`. With
+the default, the bot sees only vaults still managed by the old proxy and logs no error about the rest. Before
+trusting either, set `FEE_PROXY_ADDRESS_MAINNET` for the bot and replace the address in the query.
 
-## Key entry points
+## Deploy
 
-- `contracts/fee-proxy/src/lib.rs:69` and `contracts/boost-treasury/src/lib.rs:47` — the `#[contractimpl]` blocks.
-- `src/stabilizer/cron.ts:27` — bot main loop. `src/stabilizer/fee-stabilizer.ts:59` — one cycle.
-- `src/bash/invoke-xdr.sh` — build an unsigned invocation of any function on either contract for offline multisig signing.
+By hand, with the two `deploy.sh` scripts; merging deploys nothing.
 
-## Gotchas
+- Neither contract can be upgraded. A source change reaches mainnet only as a new deployment, and every vault or
+  campaign must then be moved to it.
+- `deploy.sh` reuses any WASM already in `target/`, even an old one. Run `stellar contract build` first.
+- It doesn't record the new address. Update `mainnet.contracts.json` here and `src/vault-ops/vault-ops.constants.ts`
+  in `defindex-api`, which also copies the function names and error codes: never renumber an error.
 
-- **The bot's default FeeProxy address is stale.** `src/stabilizer/constants.ts:9` and `monitor.sql:32` use `CDEFLWJ…`, which is `old.mainnet.contracts.bck.json:2`. `mainnet.contracts.json:2` holds `CBXBQ7SI…`. Set `FEE_PROXY_ADDRESS_MAINNET` or reconcile before running live.
-- **`VAULT_OPS_DRY_RUN` defaults to on** and only the literal string `"false"` turns it off (`src/stabilizer/constants.ts:40`). A dry run still logs `adjusted`, with `tx=DRY_RUN`.
-- **`.env.example` covers only the stabilizer.** `DEFINDEX_API_URL`, `DEFINDEX_API_KEY`, `DATABASE_URL` and `STELLAR_SECRET_KEY` are used in `src/` but undocumented there. Never commit real values.
-- **`README.md` has drifted from the contracts.** Signatures for `register_vault` and `register_campaign` changed, and `reallocate`, `rescue_orphan` and `FeesReleased` are missing from its lists. Read the source; module docs don't list signatures.
-- **Testnet is not wired up.** `FEE_PROXY_ADDRESS.testnet` is a placeholder (`src/stabilizer/constants.ts:10`) and there is no `testnet.contracts.json`.
-- **Do not relax the fail-closed paths.** `AccountingCorrupted` on the `Tracked` decrements (`contracts/boost-treasury/src/lib.rs:270`) and `available()`'s clamp to 0 (`contracts/boost-treasury/src/storage.rs:41`) are deliberate.
+## Other repos
 
-## Cross-repo dependencies
+- FeeProxy calls the vault's Manager functions by name. A rename in `stellar-contracts` compiles here and fails at
+  runtime; only the integration tests, which run the WASM in `external-contracts/`, can catch it.
+- The bot and `monitor.sql` read `parsed.*` tables and views that `stellar-indexer` owns.
+- The DeFindex router address in `src/stabilizer/constants.ts` is copied from `defindex-api`.
 
-- **-> DeFindex vault contract** (external, audited separately): FeeProxy reads `get_manager` before registering (`contracts/fee-proxy/src/lib.rs:49`), takes the Manager role and calls `set_manager` (`:190`, `:210`, `:344`), `lock_fees` (`:243`), `distribute_fees` (`:264`), `release_fees` (`:282`), `upgrade` (`:336`), `set_fee_receiver` (`:362`), `set_emergency_manager` (`:368`), `set_rebalance_manager` (`:374`), `rescue` (`:381`), `pause_strategy` (`:388`), `unpause_strategy` (`:395`). BoostTreasury calls `get_assets()` — `contracts/boost-treasury/src/lib.rs:144`. The bot reads `fetch_total_managed_funds`, `total_supply`, `report` — `src/stabilizer/constants.ts:66`. The cron calls `deposit`/`withdraw` — `src/helpers/vault.ts:24`, `:35`. Vault bytecode is vendored for tests at `external-contracts/defindex_vault.optimized.wasm` (`contracts/fee-proxy/src/test.rs:615`).
-- **-> defindex-indexer** (Postgres, read-only): queries `parsed.v_vault_apy`, `parsed.vault_role_change`, `parsed.vault_transaction`, `parsed.vault_transaction_asset`, `parsed.vault_strategy_report` — `src/stabilizer/indexer-db.ts:83`, `:86`, `:131`, `:132`, `:176`; `monitor.sql:10` names the database.
-- **-> defindex-api**: the poller calls `GET {DEFINDEX_API_URL}/vault/:id/apy?network=…` with a bearer key — `src/poller/apy-history.ts:31`. The router constant is copied from `defindex-api/src/helpers/constants.ts` per `src/stabilizer/constants.ts:14`. `docs/STABILIZER.md:5` positions the bot as an in-repo mirror of the API's `POST /vault-ops/stabilize/cron`.
-- **-> DeFindex Stellar router contract** `CDAW42JDSDEI2DXEPP4E7OAYNCRUA4LGCZHXCJ4BV5WVI4O4P77FO4UV` mainnet / `CAG7OQAN4YO65ZLOYA5PWJKPYYE5BVH7QSRI4KAW7VBMIH6N6LG5ECSL` testnet: `exec` for batched read simulation — `src/stabilizer/constants.ts:15`.
-- **-> paltalabs/defindex** (GitHub): the design proposal tracks issue `paltalabs/defindex#841` — `docs/APY_STABILIZER_PROPOSAL.md:4`.
-- **<- an indexer consumes this repo's contract events** — `README.md:8`. Which indexer is not named in the source: _TBD, unverified_.
-- No `@defindex/*` or `@soroswap/*` npm package is depended on (`package.json:16`). Soroswap appears only as an out-of-scope note in `docs/internal-audit.md:62`.
+The README's function lists are out of date (`register_vault`, `register_campaign`, `reallocate`, `rescue_orphan`):
+read the contract source.
 
 ## Module docs
 
-`docs/modules/README.md` routes each source path to one doc. Before changing a module, read only its doc, never the whole folder.
-
-A module doc holds only what the code can't tell you: quirks, invariants, footguns, and contracts with other modules. No file maps, endpoint lists, changelogs or dates; git has the history.
-
-- Update the doc only when your change adds, changes or invalidates one of those. Rewrite the affected lines and delete what is no longer true; don't append.
-- Budget: 150 lines and 8 KB per doc. Over budget means prune before adding.
-- Never write business or private information: partner or customer names tied to commercial terms, prices, negotiated fees, deal status, people and roles, internal discussions, or who decided what and when. State the technical rule without the story ("the fee is set per partner, `fee_bps`").
-- Verify every claim against the source; anchor by symbol name, not line number.
-- A new module gets its doc and a README row in the same change.
+`docs/modules/README.md` routes each source path to one doc. Read only the doc of the module you change.
+They hold what the code can't tell you: quirks, invariants, contracts with other modules. When your
+change alters one of those, rewrite that line in the same change. No file maps, changelogs or dates,
+150 lines max per doc, and never business or private information (partner terms, prices, people, deals).
